@@ -2,7 +2,10 @@ name: Fetch IrishRacing results
 
 on:
   schedule:
-    - cron: "15 */6 * * *"   # every 6 hours; each run carries on where the last stopped
+    # Daily at 02:05 UTC = 2:05am Irish time in winter, 3:05am in summer (GitHub cron is UTC only).
+    # Fetches yesterday's results, re-checks the day before for late corrections, and
+    # catches up on any days missed (e.g. if a run failed).
+    - cron: "5 2 * * *"
   workflow_dispatch:
     inputs:
       test_only:
