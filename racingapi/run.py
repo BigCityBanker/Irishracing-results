@@ -28,6 +28,13 @@ class PlanError(Exception):
     pass
 
 
+def note(level, msg):
+    """Print a message and also show it as a GitHub annotation (readable without signing in)."""
+    print(msg, flush=True)
+    if os.environ.get("GITHUB_ACTIONS"):
+        print(f"::{level}::{msg}".replace("\n", " "), flush=True)
+
+
 class Api:
     def __init__(self, user, password):
         self.s = requests.Session()
@@ -57,7 +64,7 @@ class Api:
                 print(f"  HTTP {r.status_code}; waiting {10 * (attempt + 1)}s", flush=True)
                 time.sleep(10 * (attempt + 1))
                 continue
-            raise RuntimeError(f"HTTP {r.status_code}: {r.text[:300]}")
+            raise RuntimeError(f"HTTP {r.status_code} on {path} {params}: {r.text[:300]}")
         raise RuntimeError(f"gave up on {path} {params} after retries")
 
     def results_for_day(self, d):
@@ -80,7 +87,7 @@ class Api:
 def credentials():
     u, p = os.environ.get("RACING_API_USERNAME"), os.environ.get("RACING_API_PASSWORD")
     if not u or not p:
-        print("RACING_API_USERNAME / RACING_API_PASSWORD are not set (add them as GitHub secrets)")
+        note("error", "RACING_API_USERNAME / RACING_API_PASSWORD are not set (add them as GitHub secrets)")
         sys.exit(1)
     return u, p
 
@@ -95,17 +102,21 @@ def run_test():
     try:
         races = api.results_for_day(d)
     except PlanError as e:
-        print(f"The API refused the request ({e}). Is the account on the Standard plan?")
+        note("error", f"The API refused the request ({e}). Is the account on the Standard plan?")
         return 2
     runners = [ru for r in races for ru in r.get("runners") or []]
-    print(f"{d}: {len(races)} GB/IRE races, {len(runners)} runners ({api.count} API calls)")
+    note("notice", f"Test {d}: {len(races)} GB/IRE races, {len(runners)} runners ({api.count} API calls)")
     for r in races[:2]:
         print(f"  {r['course']} {r['off']} {r['race_name']} | {r.get('dist')} | {r.get('going')}")
         for ru in (r.get("runners") or [])[:3]:
             print(f"    {ru.get('position'):>3} {ru.get('horse')} SP {ru.get('sp')} "
                   f"btn {ru.get('btn')} OR {ru.get('or')} RPR {ru.get('rpr')} TS {ru.get('tsr')}")
     has_rpr = any((ru.get("rpr") or "").strip().isdigit() for ru in runners)
-    print("RPR present: " + ("yes" if has_rpr else "NO (check the plan)"))
+    if races:
+        ru = (races[0].get("runners") or [{}])[0]
+        note("notice", f"Sample: {races[0].get('course')} {races[0].get('off')} winner {ru.get('horse')} "
+                       f"SP {ru.get('sp')} OR {ru.get('or')} RPR {ru.get('rpr')} TS {ru.get('tsr')}")
+    note("notice" if has_rpr else "error", "RPR present: " + ("yes" if has_rpr else "NO (check the plan)"))
     ok = bool(races) and has_rpr
     print("TEST PASSED" if ok else "TEST FAILED")
     return 0 if ok else 1
@@ -115,7 +126,7 @@ def run(start, end, redo_recent):
     from racingapi import db
     url = os.environ.get("DATABASE_URL")
     if not url:
-        print("DATABASE_URL is not set (add it as a GitHub secret)")
+        note("error", "DATABASE_URL is not set (add it as a GitHub secret)")
         return 1
     api = Api(*credentials())
     conn = db.connect(url)
@@ -134,14 +145,14 @@ def run(start, end, redo_recent):
             total_races += len(races)
             print(f"{d}: {len(races)} races saved ({api.count} API calls so far)", flush=True)
         except PlanError as e:
-            print(f"The API refused the request ({e}). Stopping: check the plan/credentials.")
+            note("error", f"The API refused the request ({e}). Stopping: check the plan/credentials.")
             return 2
         except Exception as e:  # noqa: BLE001 - record and carry on with the next day
             conn.rollback()
             db.mark_failed(conn, d, f"{type(e).__name__}: {e}")
             failed += 1
-            print(f"{d}: FAILED ({type(e).__name__}: {e}); will retry next run", flush=True)
-    print(f"Run finished: {len(todo) - failed} days, {total_races} races, {failed} failed days, "
+            note("warning", f"{d}: FAILED ({type(e).__name__}: {e}); will retry next run")
+    note("notice", f"Run finished: {len(todo) - failed} days, {total_races} races, {failed} failed days, "
           f"{api.count} API calls.")
     return 1 if failed else 0
 
@@ -157,7 +168,11 @@ def main():
                     help="re-fetch the last N days even if done, for late corrections")
     a = ap.parse_args()
     if a.test:
-        sys.exit(run_test())
+        try:
+            sys.exit(run_test())
+        except Exception as e:  # noqa: BLE001 - show the reason as an annotation
+            note("error", f"Test failed: {type(e).__name__}: {e}")
+            sys.exit(1)
     end = a.end or uk_yesterday()
     start = a.start or (datetime.now(ZoneInfo("Europe/London")).date() - timedelta(days=DAYS_BACK))
     sys.exit(run(start, end, a.redo_recent))
