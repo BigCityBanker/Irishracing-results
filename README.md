@@ -15,3 +15,13 @@ connection string (GitHub's computers can't use the direct connection).
 
 Data source: irishracing.com. Its terms allow free use of the content, with attribution
 when republished. This repository contains code only, no race data.
+
+## The Racing API (`racingapi/`)
+
+A second fetcher pulls UK and Irish results, including RPR and Topspeed, from
+[The Racing API](https://www.theracingapi.com) (`/v1/results`, Standard plan: last 12 months)
+into new tables `racing.tra_race`, `racing.tra_runner` and `racing.tra_day`. Workflow:
+`.github/workflows/racingapi.yml`, daily at 06:15 UTC plus manual runs from the Actions tab.
+The first run backfills the whole 12 months, newest day first.
+
+Extra secrets: `RACING_API_USERNAME` and `RACING_API_PASSWORD` (from the API dashboard).
