@@ -1,0 +1,41 @@
+name: Fetch The Racing API results
+
+on:
+  schedule:
+    # Daily at 06:15 UTC: yesterday's results, re-checks the day before, fills any missed day.
+    - cron: "15 6 * * *"
+  workflow_dispatch:
+    inputs:
+      test_only:
+        description: "Only run the one-day test (no database)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: racingapi
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      RACING_API_USERNAME: ${{ secrets.RACING_API_USERNAME }}
+      RACING_API_PASSWORD: ${{ secrets.RACING_API_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Test one day
+        run: python -m racingapi.run --test
+      - name: Fetch results into Supabase
+        if: ${{ !inputs.test_only }}
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: python -m racingapi.run
