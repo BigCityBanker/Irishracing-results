@@ -2,29 +2,34 @@ name: Fetch The Racing API results
 
 on:
   schedule:
-    # Daily at 06:15 UTC: yesterday's results, re-checks the day before, fills any missed day.
+    # Morning (06:15 UTC): yesterday's full results, re-checks the day before, fills missed days.
+    #   Needs the Standard plan; on Basic it falls back to today's results.
     - cron: "15 6 * * *"
+    # Evening (17:00 UTC): saves today's results every 30 minutes until 23:50 UK time.
+    #   Works on Basic. GitHub often starts scheduled jobs late, so it starts early.
+    - cron: "0 17 * * *"
   workflow_dispatch:
     inputs:
-      test_only:
-        description: "Only run the one-day test (no database)"
-        type: boolean
-        default: false
+      mode:
+        description: "What to run"
+        type: choice
+        options: [past-results, evening-today, test-only]
+        default: past-results
 
 permissions:
   contents: read
 
-concurrency:
-  group: racingapi
-  cancel-in-progress: false
-
 jobs:
   fetch:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 355
+    concurrency:
+      group: racingapi-${{ (github.event.schedule == '0 17 * * *' || inputs.mode == 'evening-today') && 'evening' || 'past' }}
+      cancel-in-progress: false
     env:
       RACING_API_USERNAME: ${{ secrets.RACING_API_USERNAME }}
       RACING_API_PASSWORD: ${{ secrets.RACING_API_PASSWORD }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -32,10 +37,11 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
-      - name: Test one day
+      - name: Test the API
         run: python -m racingapi.run --test
-      - name: Fetch results into Supabase
-        if: ${{ !inputs.test_only }}
-        env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      - name: Save today's results through the evening
+        if: ${{ github.event.schedule == '0 17 * * *' || inputs.mode == 'evening-today' }}
+        run: python -m racingapi.run --evening
+      - name: Fetch past results into Supabase
+        if: ${{ github.event.schedule == '15 6 * * *' || inputs.mode == 'past-results' }}
         run: python -m racingapi.run

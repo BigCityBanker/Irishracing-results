@@ -25,3 +25,9 @@ into new tables `racing.tra_race`, `racing.tra_runner` and `racing.tra_day`. Wor
 The first run backfills the whole 12 months, newest day first.
 
 Extra secrets: `RACING_API_USERNAME` and `RACING_API_PASSWORD` (from the API dashboard).
+
+Daily updates: the 06:15 UTC run fetches yesterday's full results (Standard plan). The 17:00 UTC
+run saves today's results every 30 minutes until 23:50 UK time using `/v1/results/today`, which
+the Basic plan includes. On Basic, past results are refused, so the morning run falls back to the
+today feed and the evening run carries the database. The old IrishRacing daily schedule is off
+(irishracing.com blocks GitHub since 10 Dec 2026).

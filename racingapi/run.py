@@ -84,6 +84,22 @@ class Api:
         return list(races.values())
 
 
+    def results_today(self):
+        """Today's GB and IRE results (Basic plan endpoint). Returns (date, races)."""
+        races, skip, total = {}, 0, None
+        while total is None or skip < total:
+            data = self.get("/v1/results/today", {"limit": PAGE, "skip": skip})
+            total = data.get("total") or 0
+            batch = data.get("results") or []
+            for r in batch:
+                if r.get("region") in REGIONS:
+                    races[r["race_id"]] = r
+            if not batch:
+                break
+            skip += PAGE
+        return list(races.values())
+
+
 def credentials():
     u, p = os.environ.get("RACING_API_USERNAME"), os.environ.get("RACING_API_PASSWORD")
     if not u or not p:
@@ -113,8 +129,10 @@ def run_test():
         try:
             races = api.results_for_day(d)
         except PlanError as e:
-            note("error", f"The API refused the request ({e}). Is the account on the Standard plan?")
-            return 2
+            note("notice", f"Past results refused ({e}); testing the Basic plan's today feed.")
+            races = api.results_today()
+            note("notice", f"Today feed OK: {len(races)} GB/IRE races so far today")
+            return 0
         runners = [ru for r in races for ru in r.get("runners") or []]
         counts = field_counts(runners)
         note("notice", f"Test {d}: {len(races)} GB/IRE races, {len(runners)} runners; filled: "
@@ -129,6 +147,55 @@ def run_test():
          "RPR present: " + ("yes" if has_rpr else "NO on any test day (check the plan)"))
     print("TEST PASSED" if has_rpr else "TEST FAILED")
     return 0 if has_rpr else 1
+
+
+def run_today(api, conn):
+    """Basic plan: only today's results are available. Saves them under their race dates."""
+    from racingapi import db
+    races = api.results_today()
+    by_day = {}
+    for r in races:
+        by_day.setdefault(date.fromisoformat(r["date"]), []).append(r)
+    if not by_day:
+        note("notice", "Today feed: no UK/Irish results yet; nothing saved.")
+        return 0
+    for d, rs in sorted(by_day.items()):
+        db.save_day(conn, d, rs)
+        note("notice", f"Today feed: {d}: {len(rs)} races saved")
+    return 0
+
+
+def run_evening(max_hours):
+    """Save today's results every 30 minutes until 23:50 UK time (works on Basic and above).
+
+    The Basic plan only offers today's results, so the evening job is what keeps the
+    database complete once past results are no longer available.
+    """
+    from racingapi import db
+    url = os.environ.get("DATABASE_URL")
+    if not url:
+        note("error", "DATABASE_URL is not set (add it as a GitHub secret)")
+        return 1
+    api = Api(*credentials())
+    deadline = time.time() + max_hours * 3600
+    uk = ZoneInfo("Europe/London")
+    stop_at = datetime.now(uk).replace(hour=23, minute=50, second=0, microsecond=0)
+    if datetime.now(uk).hour < 6:
+        note("warning", "Evening job started after midnight UK time; yesterday's late races "
+                        "can only be filled from past results (Standard plan).")
+        return 0
+    while True:
+        conn = db.connect(url)
+        try:
+            run_today(api, conn)
+        except Exception as e:  # noqa: BLE001 - try again next round
+            print(f"Round failed: {type(e).__name__}: {e}", flush=True)
+        finally:
+            conn.close()
+        if datetime.now(uk) >= stop_at or time.time() + 1800 > deadline:
+            break
+        time.sleep(min(1800, max(60, (stop_at - datetime.now(uk)).total_seconds())))
+    return 0
 
 
 def run(start, end, redo_recent):
@@ -154,8 +221,9 @@ def run(start, end, redo_recent):
             total_races += len(races)
             print(f"{d}: {len(races)} races saved ({api.count} API calls so far)", flush=True)
         except PlanError as e:
-            note("error", f"The API refused the request ({e}). Stopping: check the plan/credentials.")
-            return 2
+            note("notice", f"Past results refused ({e}); assuming the Basic plan, "
+                           "using today's results instead.")
+            return run_today(api, conn)
         except Exception as e:  # noqa: BLE001 - record and carry on with the next day
             conn.rollback()
             db.mark_failed(conn, d, f"{type(e).__name__}: {e}")
@@ -169,6 +237,9 @@ def run(start, end, redo_recent):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--test", action="store_true")
+    ap.add_argument("--evening", action="store_true",
+                    help="save today's results every 30 min until 23:50 UK time")
+    ap.add_argument("--max-hours", type=float, default=5.7)
     ap.add_argument("--start", type=date.fromisoformat, default=None,
                     help="first day (default: 12 months ago, the plan's limit)")
     ap.add_argument("--end", type=date.fromisoformat, default=None,
@@ -182,6 +253,8 @@ def main():
         except Exception as e:  # noqa: BLE001 - show the reason as an annotation
             note("error", f"Test failed: {type(e).__name__}: {e}")
             sys.exit(1)
+    if a.evening:
+        sys.exit(run_evening(a.max_hours))
     end = a.end or uk_yesterday()
     start = a.start or (datetime.now(ZoneInfo("Europe/London")).date() - timedelta(days=DAYS_BACK))
     sys.exit(run(start, end, a.redo_recent))
