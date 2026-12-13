@@ -96,30 +96,39 @@ def uk_yesterday():
     return datetime.now(ZoneInfo("Europe/London")).date() - timedelta(days=1)
 
 
+FIELDS = ["sp", "btn", "or", "rpr", "tsr", "performance_rating", "speed_rating", "comment", "time", "bsp"]
+
+
+def field_counts(runners):
+    return {k: sum(1 for ru in runners if str(ru.get(k) or "").strip() not in ("", "-", "–"))
+            for k in FIELDS}
+
+
 def run_test():
     api = Api(*credentials())
-    d = uk_yesterday()
-    try:
-        races = api.results_for_day(d)
-    except PlanError as e:
-        note("error", f"The API refused the request ({e}). Is the account on the Standard plan?")
-        return 2
-    runners = [ru for r in races for ru in r.get("runners") or []]
-    note("notice", f"Test {d}: {len(races)} GB/IRE races, {len(runners)} runners ({api.count} API calls)")
-    for r in races[:2]:
-        print(f"  {r['course']} {r['off']} {r['race_name']} | {r.get('dist')} | {r.get('going')}")
-        for ru in (r.get("runners") or [])[:3]:
-            print(f"    {ru.get('position'):>3} {ru.get('horse')} SP {ru.get('sp')} "
-                  f"btn {ru.get('btn')} OR {ru.get('or')} RPR {ru.get('rpr')} TS {ru.get('tsr')}")
-    has_rpr = any((ru.get("rpr") or "").strip().isdigit() for ru in runners)
-    if races:
-        ru = (races[0].get("runners") or [{}])[0]
-        note("notice", f"Sample: {races[0].get('course')} {races[0].get('off')} winner {ru.get('horse')} "
-                       f"SP {ru.get('sp')} OR {ru.get('or')} RPR {ru.get('rpr')} TS {ru.get('tsr')}")
-    note("notice" if has_rpr else "error", "RPR present: " + ("yes" if has_rpr else "NO (check the plan)"))
-    ok = bool(races) and has_rpr
-    print("TEST PASSED" if ok else "TEST FAILED")
-    return 0 if ok else 1
+    y = uk_yesterday()
+    has_rpr = False
+    first = True
+    for d in (y, y - timedelta(days=7), y - timedelta(days=60), y - timedelta(days=300)):
+        try:
+            races = api.results_for_day(d)
+        except PlanError as e:
+            note("error", f"The API refused the request ({e}). Is the account on the Standard plan?")
+            return 2
+        runners = [ru for r in races for ru in r.get("runners") or []]
+        counts = field_counts(runners)
+        note("notice", f"Test {d}: {len(races)} GB/IRE races, {len(runners)} runners; filled: "
+                       + ", ".join(f"{k} {v}" for k, v in counts.items()))
+        if races and first:
+            first = False
+            ru = (races[0].get("runners") or [{}])[0]
+            note("notice", "Sample winner: " + " | ".join(
+                f"{k}={ru.get(k)!r}" for k in ["horse"] + FIELDS))
+        has_rpr = has_rpr or counts["rpr"] > 0 or counts["performance_rating"] > 0
+    note("notice" if has_rpr else "error",
+         "RPR present: " + ("yes" if has_rpr else "NO on any test day (check the plan)"))
+    print("TEST PASSED" if has_rpr else "TEST FAILED")
+    return 0 if has_rpr else 1
 
 
 def run(start, end, redo_recent):
